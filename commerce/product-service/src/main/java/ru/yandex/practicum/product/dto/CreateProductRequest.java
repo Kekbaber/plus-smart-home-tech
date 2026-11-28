@@ -14,10 +14,12 @@ public record CreateProductRequest(
 
         @NotNull(message = "Цена обязательна")
         @DecimalMin(value = "0.01", message = "Цена должна быть больше нуля")
+        @Digits(integer = 10, fraction = 2, message = "Цена должна содержать не более 10 цифр до и 2 после запятой")
         BigDecimal price,
 
         Long categoryId,
 
+        @Size(max = 1000, message = "URL изображения не может быть длиннее 1000 символов")
         String imageUrl
 ) {
 }

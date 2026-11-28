@@ -2,6 +2,17 @@ spring:
   main:
     banner-mode: off
     log-startup-info: false
+  datasource:
+    username: dbuser
+    password: "12345"
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  sql:
+    init:
+      mode: never
 
 logging:
   level:
