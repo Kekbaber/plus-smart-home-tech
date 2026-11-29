@@ -55,39 +55,16 @@ public class ProductService {
     @Transactional
     public ProductDto create(CreateProductRequest request) {
         Category category = resolveCategory(request.categoryId());
-        Product product = new Product(
-                request.name(),
-                request.description(),
-                request.price(),
-                category,
-                request.imageUrl()
-        );
+        Product product = ProductMapper.toEntity(request, category);
+        product.setActive(true);
         return ProductMapper.toDto(productRepository.save(product));
     }
 
     @Transactional
     public ProductDto update(Long id, UpdateProductRequest request) {
         Product product = findProduct(id);
-
-        if (request.name() != null) {
-            product.setName(request.name());
-        }
-        if (request.description() != null) {
-            product.setDescription(request.description());
-        }
-        if (request.price() != null) {
-            product.setPrice(request.price());
-        }
-        if (request.categoryId() != null) {
-            product.setCategory(resolveCategory(request.categoryId()));
-        }
-        if (request.imageUrl() != null) {
-            product.setImageUrl(request.imageUrl());
-        }
-        if (request.active() != null) {
-            product.setActive(request.active());
-        }
-
+        Category category = request.categoryId() == null ? null : resolveCategory(request.categoryId());
+        ProductMapper.updateEntity(product, request, category);
         return ProductMapper.toDto(productRepository.save(product));
     }
 
