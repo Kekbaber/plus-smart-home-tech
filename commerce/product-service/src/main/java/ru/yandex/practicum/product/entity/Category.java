@@ -26,9 +26,4 @@ public class Category {
 
     @Column(length = 500)
     private String description;
-
-    public Category(String name, String description) {
-        this.name = name;
-        this.description = description;
-    }
 }

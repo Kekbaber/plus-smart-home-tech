@@ -41,11 +41,4 @@ public class OrderItem {
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal price;
-
-    public OrderItem(Long productId, String productName, int quantity, BigDecimal price) {
-        this.productId = productId;
-        this.productName = productName;
-        this.quantity = quantity;
-        this.price = price;
-    }
 }

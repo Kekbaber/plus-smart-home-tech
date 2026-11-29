@@ -43,14 +43,5 @@ public class Product {
     private String imageUrl;
 
     @Column(nullable = false)
-    private boolean active = true;
-
-    public Product(String name, String description, BigDecimal price, Category category, String imageUrl) {
-        this.name = name;
-        this.description = description;
-        this.price = price;
-        this.category = category;
-        this.imageUrl = imageUrl;
-        this.active = true;
-    }
+    private boolean active;
 }

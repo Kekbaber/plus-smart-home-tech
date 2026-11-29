@@ -7,7 +7,7 @@ import ru.yandex.practicum.product.dto.CategoryDto;
 import ru.yandex.practicum.product.dto.CreateCategoryRequest;
 import ru.yandex.practicum.product.entity.Category;
 import ru.yandex.practicum.product.exception.NotFoundException;
-import ru.yandex.practicum.product.mapper.ProductMapper;
+import ru.yandex.practicum.product.mapper.CategoryMapper;
 import ru.yandex.practicum.product.repository.CategoryRepository;
 
 import java.util.List;
@@ -21,18 +21,18 @@ public class CategoryService {
 
     public List<CategoryDto> getAll() {
         return categoryRepository.findAll().stream()
-                .map(ProductMapper::toDto)
+                .map(CategoryMapper::toDto)
                 .toList();
     }
 
     public CategoryDto getById(Long id) {
-        return ProductMapper.toDto(findCategory(id));
+        return CategoryMapper.toDto(findCategory(id));
     }
 
     @Transactional
     public CategoryDto create(CreateCategoryRequest request) {
-        Category category = new Category(request.name(), request.description());
-        return ProductMapper.toDto(categoryRepository.save(category));
+        Category category = CategoryMapper.toEntity(request);
+        return CategoryMapper.toDto(categoryRepository.save(category));
     }
 
     private Category findCategory(Long id) {

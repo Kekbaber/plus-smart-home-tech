@@ -38,7 +38,8 @@ public class InventoryService {
             throw new IllegalStateException(
                     "Складская запись для товара с id " + request.productId() + " уже существует");
         }
-        Inventory inventory = new Inventory(request.productId(), request.quantity());
+        Inventory inventory = InventoryMapper.toEntity(request);
+        inventory.setReservedQuantity(0);
         return InventoryMapper.toDto(inventoryRepository.save(inventory));
     }
 
@@ -57,16 +58,17 @@ public class InventoryService {
     @Transactional
     public ReserveResponse reserve(ReserveRequest request) {
         Inventory inventory = findByProductId(request.productId());
-        if (inventory.getAvailableQuantity() < request.quantity()) {
+        int availableQuantity = inventory.getQuantity() - inventory.getReservedQuantity();
+        if (availableQuantity < request.quantity()) {
             throw new InsufficientStockException(
                     "Недостаточно товара с id " + request.productId() + ": доступно "
-                            + inventory.getAvailableQuantity() + ", запрошено " + request.quantity());
+                            + availableQuantity + ", запрошено " + request.quantity());
         }
         inventory.setReservedQuantity(inventory.getReservedQuantity() + request.quantity());
         inventoryRepository.save(inventory);
         return new ReserveResponse(
                 true,
-                inventory.getAvailableQuantity(),
+                inventory.getQuantity() - inventory.getReservedQuantity(),
                 "Товар успешно зарезервирован");
     }
 
