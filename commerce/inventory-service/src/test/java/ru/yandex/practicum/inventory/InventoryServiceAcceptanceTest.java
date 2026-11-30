@@ -105,6 +105,59 @@ class InventoryServiceAcceptanceTest {
     }
 
     @Test
+    void shouldReleaseReservedQuantity() throws Exception {
+        long productId = 100_003L;
+        postJson("/api/inventory", new UpdateInventoryRequest(productId, 10));
+        postJson("/api/inventory/reserve", new ReserveRequest(productId, 4));
+
+        MvcResult releaseResponse = postJson("/api/inventory/release", new ReserveRequest(productId, 2));
+
+        assertThat(status(releaseResponse))
+                .as("POST /api/inventory/release должен снимать резерв")
+                .isEqualTo(200);
+        Map<String, Object> release = readMap(releaseResponse);
+        assertThat(release.get("success"))
+                .as("При успешном снятии резерва поле success должно быть true")
+                .isEqualTo(true);
+        assertThat(asInt(release.get("availableQuantity")))
+                .as("После снятия резерва доступное количество должно увеличиться")
+                .isEqualTo(8);
+
+        MvcResult inventoryResponse = mvc.perform(get("/api/inventory/{productId}", productId)).andReturn();
+        assertThat(asInt(readMap(inventoryResponse).get("reservedQuantity")))
+                .as("Зарезервированное количество должно уменьшиться на величину снятого резерва")
+                .isEqualTo(2);
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenReleaseExceedsReservedQuantity() throws Exception {
+        long productId = 100_004L;
+        postJson("/api/inventory", new UpdateInventoryRequest(productId, 10));
+        postJson("/api/inventory/reserve", new ReserveRequest(productId, 2));
+
+        MvcResult response = postJson("/api/inventory/release", new ReserveRequest(productId, 3));
+
+        assertThat(status(response))
+                .as("Попытка снять больше зарезервированного должна возвращать HTTP 400 Bad Request")
+                .isEqualTo(400);
+        assertThat((String) readMap(response).get("message"))
+                .as("Ответ должен содержать понятное сообщение")
+                .contains("100004");
+    }
+
+    @Test
+    void shouldReturnNotFoundWhenReleasingUnknownProduct() throws Exception {
+        MvcResult response = postJson("/api/inventory/release", new ReserveRequest(999_999L, 1));
+
+        assertThat(status(response))
+                .as("Снятие резерва для неизвестного товара должно возвращать HTTP 404 Not Found")
+                .isEqualTo(404);
+        assertThat(readMap(response))
+                .as("Ответ ошибки должен содержать понятное сообщение")
+                .containsKey("message");
+    }
+
+    @Test
     void shouldReturnBadRequestForInvalidInventoryPayload() throws Exception {
         MvcResult response = postJson("/api/inventory", new UpdateInventoryRequest(null, -1));
 
