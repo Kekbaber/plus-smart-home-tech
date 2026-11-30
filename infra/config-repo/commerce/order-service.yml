@@ -4,3 +4,20 @@ server:
 spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/order_db
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 2000
+            readTimeout: 4000
+            loggerLevel: BASIC
+          inventory-service:
+            connectTimeout: 1000
+            readTimeout: 2500
+            loggerLevel: BASIC
+
+logging:
+  level:
+    ru.yandex.practicum.order.feign.InventoryClient: DEBUG
+    ru.yandex.practicum.order.feign.ProductClient: DEBUG

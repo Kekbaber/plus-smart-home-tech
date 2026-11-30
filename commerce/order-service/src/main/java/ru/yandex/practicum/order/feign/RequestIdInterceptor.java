@@ -1,0 +1,29 @@
+package ru.yandex.practicum.order.feign;
+
+import feign.RequestInterceptor;
+import feign.RequestTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import java.util.UUID;
+
+@Component
+public class RequestIdInterceptor implements RequestInterceptor {
+
+    public static final String REQUEST_ID_HEADER = "X-Request-Id";
+
+    @Override
+    public void apply(RequestTemplate template) {
+        String requestId = null;
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+        if (attributes instanceof ServletRequestAttributes servletRequestAttributes) {
+            requestId = servletRequestAttributes.getRequest().getHeader(REQUEST_ID_HEADER);
+        }
+        if (requestId == null || requestId.isBlank()) {
+            requestId = UUID.randomUUID().toString();
+        }
+        template.header(REQUEST_ID_HEADER, requestId);
+    }
+}
