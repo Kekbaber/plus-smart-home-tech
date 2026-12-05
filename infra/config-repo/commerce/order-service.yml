@@ -10,6 +10,9 @@ spring:
     init:
       mode: always
   cloud:
+    loadbalancer:
+      cache:
+        ttl: 5s
     openfeign:
       circuitbreaker:
         enabled: true
