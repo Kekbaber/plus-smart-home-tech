@@ -18,9 +18,12 @@ import ru.yandex.practicum.order.dto.CreateOrderRequest;
 import ru.yandex.practicum.order.dto.OrderItemRequest;
 import ru.yandex.practicum.order.dto.ReserveRequest;
 import ru.yandex.practicum.order.dto.ReserveResponse;
+import ru.yandex.practicum.order.exception.InventoryServiceUnavailableException;
+import ru.yandex.practicum.order.exception.ProductServiceUnavailableException;
 import ru.yandex.practicum.order.feign.InventoryClient;
 import ru.yandex.practicum.order.feign.ProductClient;
 import ru.yandex.practicum.order.feign.ProductDto;
+import ru.yandex.practicum.order.repository.OrderRepository;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +49,9 @@ class OrderServiceAcceptanceTest {
 
     @Autowired
     private ObjectMapper json;
+
+    @Autowired
+    private OrderRepository orderRepository;
 
     @MockBean
     private ProductClient productClient;
@@ -162,6 +168,8 @@ class OrderServiceAcceptanceTest {
                 .as("Сообщение должно быть сформулировано на уровне сценария заказа")
                 .contains("404");
         verify(inventoryClient, never()).reserveStock(any());
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("product-not-found@example.com"))
+                .isEmpty();
     }
 
     @Test
@@ -189,6 +197,32 @@ class OrderServiceAcceptanceTest {
                 .as("Сообщение должно сообщать, что товар снят с продажи")
                 .contains("id 3");
         verify(inventoryClient, never()).reserveStock(any());
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("inactive@example.com"))
+                .isEmpty();
+    }
+
+    @Test
+    void shouldReturnUnprocessableEntityWhenInventoryRecordIsNotFound() throws Exception {
+        given(inventoryClient.reserveStock(any())).willThrow(feignException(404));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Acceptance Buyer",
+                "inventory-not-found@example.com",
+                List.of(new OrderItemRequest(1L, 1))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response))
+                .as("Если складская запись не найдена, заказ не создаётся и возвращается 422")
+                .isEqualTo(422);
+        assertThat((String) readMap(response).get("message"))
+                .as("Сообщение должно сообщать об отсутствии складской записи")
+                .contains("Складская запись")
+                .contains("id 1");
+        verify(inventoryClient, never()).releaseStock(any());
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("inventory-not-found@example.com"))
+                .isEmpty();
     }
 
     @Test
@@ -217,6 +251,121 @@ class OrderServiceAcceptanceTest {
                 .contains("id 2");
         verify(inventoryClient).releaseStock(new ReserveRequest(1L, 2));
         verify(inventoryClient, never()).releaseStock(new ReserveRequest(2L, 1));
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("compensation@example.com"))
+                .isEmpty();
+    }
+
+    @Test
+    void shouldCreatePendingOrderWhenProductServiceUnavailable() throws Exception {
+        given(productClient.getProductById(1L))
+                .willThrow(new ProductServiceUnavailableException(1L, new RuntimeException("Connection refused")));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Acceptance Buyer",
+                "product-degraded@example.com",
+                List.of(new OrderItemRequest(1L, 2))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response))
+                .as("При технической недоступности product-service заказ принимается на проверку")
+                .isEqualTo(201);
+        Map<String, Object> created = readMap(response);
+        assertThat(created.get("status"))
+                .as("Заказ с недоступным каталогом должен сохраняться как PENDING_CONFIRMATION")
+                .isEqualTo("PENDING_CONFIRMATION");
+        assertThat((String) created.get("statusDetails"))
+                .as("В деталях статуса должно быть указано, что заказ требует ручной проверки")
+                .contains("ручной проверки")
+                .contains("product-service");
+        assertThat(asDecimal(created.get("totalPrice")))
+                .as("Для товаров без данных каталога цена должна быть нулевой")
+                .isEqualByComparingTo("0");
+        assertThat((List<?>) created.get("items"))
+                .as("Заказ должен сохранить productId даже без данных каталога")
+                .hasSize(1)
+                .anySatisfy(item -> {
+                    Map<String, Object> orderItem = (Map<String, Object>) item;
+                    assertThat(orderItem).containsEntry("productId", 1);
+                    assertThat(orderItem).containsEntry("productName", "Товар #1 (ожидает проверки)");
+                    assertThat(asDecimal(orderItem.get("price"))).isEqualByComparingTo("0");
+                });
+        verify(inventoryClient, never()).reserveStock(any());
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("product-degraded@example.com"))
+                .hasSize(1);
+    }
+
+    @Test
+    void shouldCreatePendingOrderWhenInventoryServiceUnavailable() throws Exception {
+        given(inventoryClient.reserveStock(any()))
+                .willThrow(new InventoryServiceUnavailableException(1L, new RuntimeException("Connection refused")));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Acceptance Buyer",
+                "inventory-degraded@example.com",
+                List.of(new OrderItemRequest(1L, 2))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response))
+                .as("При технической недоступности inventory-service заказ принимается на проверку")
+                .isEqualTo(201);
+        Map<String, Object> created = readMap(response);
+        assertThat(created.get("status"))
+                .as("Заказ с неподтверждённым резервом должен сохраняться как PENDING_CONFIRMATION")
+                .isEqualTo("PENDING_CONFIRMATION");
+        assertThat((String) created.get("statusDetails"))
+                .as("В деталях статуса должно быть указано, что заказ требует ручной проверки")
+                .contains("ручной проверки")
+                .contains("inventory-service");
+        assertThat(asDecimal(created.get("totalPrice")))
+                .as("При доступном каталоге заказ должен сохранить рассчитанную стоимость")
+                .isEqualByComparingTo("6980.00");
+        assertThat((List<?>) created.get("items"))
+                .as("При доступном каталоге заказ должен сохранить реальные данные товара")
+                .hasSize(1)
+                .anySatisfy(item -> assertThat((Map<String, Object>) item)
+                        .containsEntry("productId", 1)
+                        .containsEntry("productName", "Acceptance Smart Lamp"));
+        verify(inventoryClient, never()).releaseStock(any());
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("inventory-degraded@example.com"))
+                .hasSize(1);
+    }
+
+    @Test
+    void shouldReleaseCreatedReservationAndCreatePendingOrderWhenLaterReservationIsUnavailable() throws Exception {
+        given(inventoryClient.reserveStock(argThat(r -> r != null && Long.valueOf(1L).equals(r.productId()))))
+                .willReturn(new ReserveResponse(true, 10, "Резерв создан"));
+        given(inventoryClient.reserveStock(argThat(r -> r != null && Long.valueOf(2L).equals(r.productId()))))
+                .willThrow(new InventoryServiceUnavailableException(2L, new RuntimeException("Connection refused")));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Acceptance Buyer",
+                "inventory-degraded-compensation@example.com",
+                List.of(
+                        new OrderItemRequest(1L, 2),
+                        new OrderItemRequest(2L, 1)
+                )
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response))
+                .as("При технической ошибке на втором резерве заказ всё равно принимается на проверку")
+                .isEqualTo(201);
+        Map<String, Object> created = readMap(response);
+        assertThat(created.get("status"))
+                .as("Заказ с частично сорванным резервированием должен сохраняться как PENDING_CONFIRMATION")
+                .isEqualTo("PENDING_CONFIRMATION");
+        assertThat((String) created.get("statusDetails"))
+                .contains("ручной проверки")
+                .contains("inventory-service");
+        verify(inventoryClient).releaseStock(new ReserveRequest(1L, 2));
+        verify(inventoryClient, never()).releaseStock(new ReserveRequest(2L, 1));
+        assertThat(orderRepository.findByCustomerEmailIgnoreCase("inventory-degraded-compensation@example.com"))
+                .hasSize(1);
     }
 
     @Test
@@ -267,12 +416,12 @@ class OrderServiceAcceptanceTest {
     }
 
     private Map<String, Object> readMap(MvcResult result) throws Exception {
-        return json.readValue(result.getResponse().getContentAsString(), new TypeReference<>() {
+        return json.readValue(result.getResponse().getContentAsByteArray(), new TypeReference<>() {
         });
     }
 
     private List<Map<String, Object>> readList(MvcResult result) throws Exception {
-        return json.readValue(result.getResponse().getContentAsString(), new TypeReference<>() {
+        return json.readValue(result.getResponse().getContentAsByteArray(), new TypeReference<>() {
         });
     }
 

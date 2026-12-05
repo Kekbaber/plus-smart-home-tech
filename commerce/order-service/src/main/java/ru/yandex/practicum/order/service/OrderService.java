@@ -15,8 +15,10 @@ import ru.yandex.practicum.order.dto.ReserveResponse;
 import ru.yandex.practicum.order.entity.Order;
 import ru.yandex.practicum.order.entity.OrderItem;
 import ru.yandex.practicum.order.entity.OrderStatus;
+import ru.yandex.practicum.order.exception.InventoryServiceUnavailableException;
 import ru.yandex.practicum.order.exception.NotFoundException;
 import ru.yandex.practicum.order.exception.OrderProcessingException;
+import ru.yandex.practicum.order.exception.ProductServiceUnavailableException;
 import ru.yandex.practicum.order.feign.InventoryClient;
 import ru.yandex.practicum.order.feign.ProductClient;
 import ru.yandex.practicum.order.feign.ProductDto;
@@ -26,9 +28,11 @@ import ru.yandex.practicum.order.repository.OrderRepository;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -45,17 +49,35 @@ public class OrderService {
     public OrderDto create(CreateOrderRequest request) {
         List<ReservedItem> reservedItems = new ArrayList<>();
         try {
-            Map<Long, ProductDto> products = loadProducts(request);
-            Map<Long, Integer> quantities = aggregateQuantities(request);
+            ProductLoadResult productLoad = loadProducts(request);
+            String degradationReason = productLoad.degradationReason();
 
-            for (Map.Entry<Long, Integer> entry : quantities.entrySet()) {
-                reserve(entry.getKey(), entry.getValue());
-                reservedItems.add(new ReservedItem(entry.getKey(), entry.getValue()));
+            if (degradationReason == null) {
+                for (Map.Entry<Long, Integer> entry : aggregateQuantities(request).entrySet()) {
+                    ServiceCallResult<ReserveResponse> result = reserve(entry.getKey(), entry.getValue());
+                    if (result instanceof ServiceCallResult.Success<ReserveResponse>) {
+                        reservedItems.add(new ReservedItem(entry.getKey(), entry.getValue()));
+                    } else if (result instanceof ServiceCallResult.BusinessFailure<ReserveResponse> failure) {
+                        throw new OrderProcessingException(failure.message(), failure.cause());
+                    } else if (result instanceof ServiceCallResult.Degraded<ReserveResponse> degraded) {
+                        degradationReason = degraded.message();
+                        releaseReservations(reservedItems);
+                        reservedItems.clear();
+                        break;
+                    }
+                }
             }
 
-            Order order = OrderMapper.toEntity(request, products);
-            order.setStatus(OrderStatus.CONFIRMED);
-            order.setStatusDetails("Заказ подтверждён");
+            Order order = OrderMapper.toEntity(request, productLoad.products());
+            if (degradationReason == null) {
+                order.setStatus(OrderStatus.CONFIRMED);
+                order.setStatusDetails("Заказ подтверждён");
+            } else {
+                order.setStatus(OrderStatus.PENDING_CONFIRMATION);
+                order.setStatusDetails("Заказ требует ручной проверки: " + degradationReason);
+                log.warn("Заказ для {} сохранён в статусе PENDING_CONFIRMATION: {}",
+                        request.customerEmail(), degradationReason);
+            }
             order.setCreatedAt(LocalDateTime.now());
             order.setTotalPrice(calculateTotalPrice(order.getItems()));
 
@@ -88,30 +110,51 @@ public class OrderService {
                 .toList();
     }
 
-    private Map<Long, ProductDto> loadProducts(CreateOrderRequest request) {
+    private ProductLoadResult loadProducts(CreateOrderRequest request) {
         Map<Long, ProductDto> products = new LinkedHashMap<>();
+        Set<Long> processedProductIds = new HashSet<>();
+        String degradationReason = null;
+
         for (OrderItemRequest item : request.items()) {
-            products.computeIfAbsent(item.productId(), this::fetchProduct);
+            Long productId = item.productId();
+            if (!processedProductIds.add(productId)) {
+                continue;
+            }
+
+            ServiceCallResult<ProductDto> result = fetchProduct(productId);
+            if (result instanceof ServiceCallResult.Success<ProductDto> success) {
+                products.put(productId, success.value());
+            } else if (result instanceof ServiceCallResult.BusinessFailure<ProductDto> failure) {
+                throw new OrderProcessingException(failure.message(), failure.cause());
+            } else if (result instanceof ServiceCallResult.Degraded<ProductDto> degraded) {
+                degradationReason = degraded.message();
+            }
         }
-        return products;
+
+        return new ProductLoadResult(products, degradationReason);
     }
 
-    private ProductDto fetchProduct(Long productId) {
+    private ServiceCallResult<ProductDto> fetchProduct(Long productId) {
         try {
             ProductDto product = productClient.getProductById(productId);
             if (product == null) {
-                throw new OrderProcessingException("Товар с id " + productId + " не найден");
+                return ServiceCallResult.degraded(productDegradedReason(productId), null);
             }
             if (!Boolean.TRUE.equals(product.active())) {
-                throw new OrderProcessingException("Товар с id " + productId + " снят с продажи");
+                return ServiceCallResult.businessFailure(
+                        "Товар с id " + productId + " снят с продажи", null);
             }
-            return product;
+            return ServiceCallResult.success(product);
+        } catch (ProductServiceUnavailableException e) {
+            return ServiceCallResult.degraded(productDegradedReason(productId), e);
+        } catch (OrderProcessingException e) {
+            return ServiceCallResult.businessFailure(e.getMessage(), e);
         } catch (FeignException e) {
             if (e.status() == 404) {
-                throw new OrderProcessingException("Товар с id " + productId + " не найден", e);
+                return ServiceCallResult.businessFailure(
+                        "Товар с id " + productId + " не найден", e);
             }
-            throw new OrderProcessingException(
-                    "Не удалось получить данные товара с id " + productId, e);
+            return ServiceCallResult.degraded(productDegradedReason(productId), e);
         }
     }
 
@@ -123,23 +166,31 @@ public class OrderService {
         return quantities;
     }
 
-    private void reserve(Long productId, Integer quantity) {
+    private ServiceCallResult<ReserveResponse> reserve(Long productId, Integer quantity) {
         try {
             ReserveResponse response = inventoryClient.reserveStock(new ReserveRequest(productId, quantity));
-            if (response == null || !response.success()) {
-                throw new OrderProcessingException("Не удалось зарезервировать товар с id " + productId);
+            if (response == null) {
+                return ServiceCallResult.degraded(inventoryDegradedReason(productId), null);
             }
+            if (!response.success()) {
+                return ServiceCallResult.businessFailure(
+                        "Не удалось зарезервировать товар с id " + productId, null);
+            }
+            return ServiceCallResult.success(response);
+        } catch (InventoryServiceUnavailableException e) {
+            return ServiceCallResult.degraded(inventoryDegradedReason(productId), e);
+        } catch (OrderProcessingException e) {
+            return ServiceCallResult.businessFailure(e.getMessage(), e);
         } catch (FeignException e) {
             if (e.status() == 404) {
-                throw new OrderProcessingException(
+                return ServiceCallResult.businessFailure(
                         "Складская запись для товара с id " + productId + " не найдена", e);
             }
             if (e.status() == 409) {
-                throw new OrderProcessingException(
+                return ServiceCallResult.businessFailure(
                         "Недостаточно товара с id " + productId + " на складе", e);
             }
-            throw new OrderProcessingException(
-                    "Не удалось зарезервировать товар с id " + productId, e);
+            return ServiceCallResult.degraded(inventoryDegradedReason(productId), e);
         }
     }
 
@@ -159,6 +210,14 @@ public class OrderService {
         }
     }
 
+    private static String productDegradedReason(Long productId) {
+        return "product-service недоступен, данные каталога для товара с id " + productId + " не получены";
+    }
+
+    private static String inventoryDegradedReason(Long productId) {
+        return "inventory-service недоступен, резервирование товара с id " + productId + " не подтверждено";
+    }
+
     private Order findOrder(Long id) {
         return orderRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Заказ с id " + id + " не найден"));
@@ -168,6 +227,9 @@ public class OrderService {
         return items.stream()
                 .map(item -> item.getPrice().multiply(BigDecimal.valueOf(item.getQuantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private record ProductLoadResult(Map<Long, ProductDto> products, String degradationReason) {
     }
 
     private record ReservedItem(Long productId, Integer quantity) {
