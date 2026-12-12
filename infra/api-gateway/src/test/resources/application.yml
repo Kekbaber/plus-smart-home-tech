@@ -1,0 +1,78 @@
+spring:
+  cloud:
+    config:
+      enabled: false
+      import-check:
+        enabled: false
+    discovery:
+      enabled: false
+    gateway:
+      routes:
+        - id: test-orders
+          uri: forward:/test-backend
+          predicates:
+            - Path=/api/orders/**
+          filters:
+            - SetPath=/test-backend
+
+        - id: test-products
+          uri: forward:/test-backend
+          predicates:
+            - Path=/api/products/**
+          filters:
+            - SetPath=/test-backend
+
+        - id: test-categories
+          uri: forward:/test-backend
+          predicates:
+            - Path=/api/categories/**
+          filters:
+            - SetPath=/test-backend
+
+        - id: test-inventory
+          uri: forward:/test-backend
+          predicates:
+            - Path=/api/inventory/**
+          filters:
+            - SetPath=/test-backend
+
+        - id: test-api-docs
+          uri: forward:/test-backend
+          predicates:
+            - Path=/v3/api-docs/**
+          filters:
+            - SetPath=/test-backend
+
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowed-origins:
+              - http://localhost:3000
+            allowed-methods:
+              - GET
+              - POST
+              - PUT
+              - PATCH
+              - DELETE
+              - OPTIONS
+            allowed-headers:
+              - '*'
+            allow-credentials: true
+
+app:
+  security:
+    users:
+      - username: ivan
+        password: ivan
+        roles:
+          - USER
+      - username: anna
+        password: anna
+        roles:
+          - USER
+          - ADMIN
+
+eureka:
+  client:
+    enabled: false
