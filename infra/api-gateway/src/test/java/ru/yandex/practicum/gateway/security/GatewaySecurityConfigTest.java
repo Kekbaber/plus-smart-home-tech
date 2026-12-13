@@ -70,6 +70,30 @@ class GatewaySecurityConfigTest {
     }
 
     @Test
+    void orderCreate_withPreEncodedPassword_passesSecurity() {
+        webTestClient.post().uri("/api/orders")
+                .header(HttpHeaders.AUTHORIZATION, basic("oleg", "oleg"))
+                .exchange()
+                .expectStatus().isOk();
+    }
+
+    @Test
+    void orderCreate_withPrefixedEncodedPassword_passesSecurity() {
+        webTestClient.post().uri("/api/orders")
+                .header(HttpHeaders.AUTHORIZATION, basic("maria", "maria"))
+                .exchange()
+                .expectStatus().isOk();
+    }
+
+    @Test
+    void orderCreate_withPreEncodedPassword_andWrongPassword_isUnauthorized() {
+        webTestClient.post().uri("/api/orders")
+                .header(HttpHeaders.AUTHORIZATION, basic("oleg", "wrong"))
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
     void orderByEmail_withUserCredentials_passesSecurity() {
         webTestClient.get().uri("/api/orders/by-email?email=ivan@example.com")
                 .header(HttpHeaders.AUTHORIZATION, basic("ivan", "ivan"))

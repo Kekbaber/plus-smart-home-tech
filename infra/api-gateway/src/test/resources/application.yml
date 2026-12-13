@@ -72,6 +72,14 @@ app:
         roles:
           - USER
           - ADMIN
+      - username: oleg
+        password: "$2a$10$RPHTUNP2/mBUViWnjSWuWuAQC41lS/LFzY9Twvjrf.hgr37Hb2sC."
+        roles:
+          - USER
+      - username: maria
+        password: "{bcrypt}$2a$10$gW/60Q/qqw7kBTYbqOBIZ.UkEQOgt3tcDPMJOLJbicTdCnvukOR2G"
+        roles:
+          - USER
 
 eureka:
   client:

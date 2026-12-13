@@ -10,13 +10,14 @@ import org.springframework.security.config.web.server.ServerHttpSecurity;
 import org.springframework.security.core.userdetails.MapReactiveUserDetailsService;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 import static org.springframework.security.config.Customizer.withDefaults;
 
@@ -38,6 +39,11 @@ public class GatewaySecurityConfig {
             "/api/categories/**",
             "/api/inventory/**"
     };
+
+    private static final String BCRYPT_ID = "{bcrypt}";
+
+    private static final Pattern BCRYPT_HASH =
+            Pattern.compile("\\A\\$2(a|y|b)?\\$(\\d\\d)\\$[./0-9A-Za-z]{53}");
 
     @Bean
     public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http,
@@ -66,7 +72,7 @@ public class GatewaySecurityConfig {
 
     @Bean
     public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
     }
 
     @Bean
@@ -74,11 +80,18 @@ public class GatewaySecurityConfig {
                                                             PasswordEncoder passwordEncoder) {
         List<UserDetails> users = properties.getUsers().stream()
                 .<UserDetails>map(user -> User.withUsername(user.getUsername())
-                        .password(passwordEncoder.encode(user.getPassword()))
+                        .password(preparePassword(user.getPassword(), passwordEncoder))
                         .roles(user.getRoles().toArray(String[]::new))
                         .build())
                 .toList();
         return new MapReactiveUserDetailsService(users);
+    }
+
+    private static String preparePassword(String password, PasswordEncoder passwordEncoder) {
+        if (BCRYPT_HASH.matcher(password).matches()) {
+            return BCRYPT_ID + password;
+        }
+        return password.startsWith("{") ? password : passwordEncoder.encode(password);
     }
 
     @Bean
